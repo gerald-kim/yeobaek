@@ -1,10 +1,24 @@
 """Structural and shaping checks for the Yeobaek pair (SIL OFL 1.1)."""
 import argparse
 import json
+import warnings
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
 from shaping import shape
+
+
+def verify_metrics(font, style):
+    head, hhea, os2 = font['head'], font['hhea'], font['OS/2']
+    if head.yMax > 1.4 * head.unitsPerEm:
+        names = [name for name in font.getGlyphOrder()
+                 if getattr(font['glyf'][name], 'yMax', 0) == head.yMax]
+        warnings.warn(f'{style}: excessive head.yMax={head.yMax} ({", ".join(names)})')
+    span = hhea.ascent - hhea.descent
+    assert hhea.ascent > 0 > hhea.descent and span <= 1.4 * head.unitsPerEm, (
+        f'{style}: invalid hhea span {span}/{head.unitsPerEm} em')
+    assert os2.fsSelection & 0x80, f'{style}: missing USE_TYPO_METRICS'
+    assert os2.usWinAscent >= head.yMax and os2.usWinDescent >= -head.yMin
 
 
 def verify_pair(directory, libron_dir):
@@ -22,7 +36,8 @@ def verify_pair(directory, libron_dir):
         assert font['name'].getDebugName(2) == style
         assert font['name'].getDebugName(6) == f'Yeobaek-{style}'
         assert font['OS/2'].usWeightClass == weight
-        assert font['OS/2'].fsSelection == selection
+        verify_metrics(font, style)
+        assert font['OS/2'].fsSelection & 0x60 == selection
         assert font['head'].macStyle == mac_style
         cmap = font.getBestCmap()
         for cp in range(0xAC00, 0xD7A4):
@@ -30,7 +45,9 @@ def verify_pair(directory, libron_dir):
         # The merger preserves Latin glyph order. Every point must be translated
         # down once, including components and unencoded ligatures/alternates.
         shift = round(-0.07 * source['head'].unitsPerEm)
-        for gid, name in enumerate(source.getGlyphOrder()):
+        retained = [n for n in source.getGlyphOrder() if n != 'T_h']
+        gids = {source.getGlyphID(n): i for i, n in enumerate(retained)}
+        for gid, name in enumerate(retained):
             dest_name = font.getGlyphOrder()[gid]
             old, ends, flags = source['glyf'][name].getCoordinates(source['glyf'])
             new, new_ends, new_flags = font['glyf'][dest_name].getCoordinates(font['glyf'])
@@ -39,9 +56,10 @@ def verify_pair(directory, libron_dir):
             for (x, y), (xx, yy) in zip(old, new):
                 assert abs(x - xx) <= 0.5 and abs(y + shift - yy) <= 0.5
             assert source['hmtx'][name] == font['hmtx'][dest_name]
-        for sample in ['AVATAR To office affinity ffi fi fl 0123456789',
+        for sample in ['The AVATAR To office affinity ffi fi fl 0123456789',
                        'café naïve Ångström a\u0301 e\u0323\u0301']:
-            assert shape(source_path, sample) == shape(path, sample)
+            expected = [(gids[gid], *pos) for gid, *pos in shape(source_path, sample)]
+            assert expected == shape(path, sample)
         for sample in ['한글 가나다 뚫 뺨 빽 뿜 똠 힣', '한글', '2026년 English와 한글']:
             assert all(item[0] != 0 for item in shape(path, sample))
         checks[style] = {'hangul_syllables': 11172, 'latin_geometry_and_shaping': 'passed',

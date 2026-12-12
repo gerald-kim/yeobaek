@@ -24,8 +24,8 @@ def name_yeobaek(font, style, copyright_text, suffix=''):
     ps_name = family.replace(' ', '') + '-' + style
     font['name'].names = []
     names = {0: copyright_text, 1: family, 2: style,
-             3: ps_name + '-0.004', 4: family + ' ' + style,
-             5: 'Version 0.004', 6: ps_name,
+             3: ps_name + '-0.005', 4: family + ' ' + style,
+             5: 'Version 0.005', 6: ps_name,
              13: 'Licensed under the SIL Open Font License, Version 1.1.',
              14: 'https://openfontlicense.org', 16: family, 17: style}
     for name_id, value in names.items():
@@ -34,7 +34,7 @@ def name_yeobaek(font, style, copyright_text, suffix=''):
                            4: korean_family + ' ' + style,
                            16: korean_family, 17: style}.items():
         font['name'].setName(value, name_id, 3, 1, 0x412)
-    font['head'].fontRevision = 0.004
+    font['head'].fontRevision = 0.005
     return ps_name
 
 
@@ -48,7 +48,18 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
     expected_weight = 700 if style == 'Bold' else 400
     if latin['OS/2'].usWeightClass != expected_weight:
         raise ValueError('Latin source weight does not match requested style')
-    latin_input = latin_path
+    latin_chars = set(latin.getBestCmap())
+    # Libron v0.32 Regular has a stray single-point contour at (4122, 3833)
+    # in T_h. It is unencoded and unused by GSUB. Keep all other glyphs.
+    if 'T_h' in latin.getGlyphOrder():
+        options = subset.Options()
+        options.layout_features = ['*']
+        options.notdef_outline = True
+        sub = subset.Subsetter(options=options)
+        sub.populate(glyphs=set(latin.getGlyphOrder()) - {'T_h'})
+        sub.subset(latin)
+        if 'T_h' in latin.getGlyphOrder():
+            raise ValueError('Unexpected layout or component dependency on T_h')
     shift = round(latin_shift_em * latin['head'].unitsPerEm)
     if shift:
         from fontTools.ttLib.tables._g_l_y_f import Glyph
@@ -69,8 +80,8 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
                 glyph.program.fromBytecode(b'\x00')
             translated[name] = glyph
         latin['glyf'].glyphs = translated
-        latin_input = out / 'latin-shifted.ttf'
-        latin.save(latin_input)
+    latin_input = out / 'latin-shifted.ttf'
+    latin.save(latin_input)
     ridi = TTFont(ridi_path)
     copyright_text = "\n".join(filter(None, [latin['name'].getDebugName(0), ridi['name'].getDebugName(0)]))
     original_ridi_cmap = set(ridi.getBestCmap())
@@ -113,7 +124,6 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
                         'Open($1); Generate($2)', str(ridi_path), str(converted)], check=True)
         ridi = TTFont(converted)
     scale_upem(ridi, latin['head'].unitsPerEm)
-    latin_chars = set(latin.getBestCmap())
     ridi_chars = set(ridi.getBestCmap()) - latin_chars
     options = subset.Options()
     options.layout_features = ['*']
@@ -132,7 +142,8 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
     merged = Merger().merge([str(latin_input), str(ridi_subset)])
     ps_name = name_yeobaek(merged, style, copyright_text, '')
     merged['OS/2'].usWeightClass = expected_weight
-    merged['OS/2'].fsSelection = 0x20 if style == 'Bold' else 0x40
+    style_bits = 0x20 if style == 'Bold' else 0x40
+    merged['OS/2'].fsSelection = (latin['OS/2'].fsSelection & ~0x60) | style_bits | 0x80
     if style == 'Bold':
         merged['OS/2'].panose.bWeight = 8
     merged['OS/2'].fsType = 0
@@ -141,10 +152,11 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
         merged['glyf'][glyph_name].recalcBounds(merged['glyf'])
     ymax = max(getattr(g, 'yMax', 0) for g in merged['glyf'].glyphs.values())
     ymin = min(getattr(g, 'yMin', 0) for g in merged['glyf'].glyphs.values())
-    merged['OS/2'].usWinAscent = max(merged['OS/2'].usWinAscent, ymax)
-    merged['OS/2'].usWinDescent = max(merged['OS/2'].usWinDescent, -ymin)
-    merged['hhea'].ascent = max(merged['hhea'].ascent, ymax)
-    merged['hhea'].descent = min(merged['hhea'].descent, ymin)
+    # Keep Libron's line spacing independent of accent and descender extremes.
+    for attr in ('ascent', 'descent', 'lineGap'):
+        setattr(merged['hhea'], attr, getattr(latin['hhea'], attr))
+    merged['OS/2'].usWinAscent = max(latin['OS/2'].usWinAscent, ymax)
+    merged['OS/2'].usWinDescent = max(latin['OS/2'].usWinDescent, -ymin)
     if metrics_from:
         reference = TTFont(metrics_from)
         if reference['head'].unitsPerEm != merged['head'].unitsPerEm:
