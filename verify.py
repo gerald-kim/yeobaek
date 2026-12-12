@@ -4,8 +4,20 @@ import json
 import warnings
 from pathlib import Path
 
+from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 from shaping import shape
+
+
+def hangul_ink_center(font):
+    # Measure curve extrema, since off-curve control points can extend past the ink.
+    glyphs = font.getGlyphSet()
+    cmap = font.getBestCmap()
+    pen = BoundsPen(glyphs)
+    for char in '안녕하세요국':
+        glyphs[cmap[ord(char)]].draw(pen)
+    _, bottom, _, top = pen.bounds
+    return (top + bottom) / 2
 
 
 def verify_metrics(font, style):
@@ -17,6 +29,11 @@ def verify_metrics(font, style):
     span = hhea.ascent - hhea.descent
     assert hhea.ascent > 0 > hhea.descent and span <= 1.4 * head.unitsPerEm, (
         f'{style}: invalid hhea span {span}/{head.unitsPerEm} em')
+    error = (hangul_ink_center(font) - (hhea.ascent + hhea.descent) / 2) / head.unitsPerEm
+    assert abs(error) <= 0.02, f'{style}: Hangul center offset {error:+.4f} em'
+    assert span == round(1.3 * head.unitsPerEm) and hhea.lineGap == 0
+    assert (os2.sTypoAscender, os2.sTypoDescender, os2.sTypoLineGap) == (
+        hhea.ascent, hhea.descent, hhea.lineGap)
     assert os2.fsSelection & 0x80, f'{style}: missing USE_TYPO_METRICS'
     assert os2.usWinAscent >= head.yMax and os2.usWinDescent >= -head.yMin
 
@@ -41,7 +58,10 @@ def verify_pair(directory, libron_dir):
         assert font['head'].macStyle == mac_style
         cmap = font.getBestCmap()
         for cp in range(0xAC00, 0xD7A4):
-            assert font['glyf'][cmap[cp]].numberOfContours > 0
+            glyph = font['glyf'][cmap[cp]]
+            assert glyph.numberOfContours > 0
+            assert font['hhea'].descent <= glyph.yMin <= glyph.yMax <= font['hhea'].ascent, (
+                f'{style}: U+{cp:04X} exceeds line bounds')
         # The merger preserves Latin glyph order. Every point must be translated
         # down once, including components and unencoded ligatures/alternates.
         shift = round(-0.07 * source['head'].unitsPerEm)

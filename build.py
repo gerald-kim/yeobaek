@@ -17,6 +17,9 @@ from fontTools.merge import Merger
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.scaleUpem import scale_upem
 
+from verify import hangul_ink_center, verify_pair
+
+
 def name_yeobaek(font, style, copyright_text, suffix=''):
     """Name the two faces consistently, including Korean family records."""
     family = 'Yeobaek' + (' ' + suffix if suffix else '')
@@ -24,8 +27,8 @@ def name_yeobaek(font, style, copyright_text, suffix=''):
     ps_name = family.replace(' ', '') + '-' + style
     font['name'].names = []
     names = {0: copyright_text, 1: family, 2: style,
-             3: ps_name + '-0.005', 4: family + ' ' + style,
-             5: 'Version 0.005', 6: ps_name,
+             3: ps_name + '-0.006', 4: family + ' ' + style,
+             5: 'Version 0.006', 6: ps_name,
              13: 'Licensed under the SIL Open Font License, Version 1.1.',
              14: 'https://openfontlicense.org', 16: family, 17: style}
     for name_id, value in names.items():
@@ -34,7 +37,7 @@ def name_yeobaek(font, style, copyright_text, suffix=''):
                            4: korean_family + ' ' + style,
                            16: korean_family, 17: style}.items():
         font['name'].setName(value, name_id, 3, 1, 0x412)
-    font['head'].fontRevision = 0.005
+    font['head'].fontRevision = 0.006
     return ps_name
 
 
@@ -152,9 +155,6 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
         merged['glyf'][glyph_name].recalcBounds(merged['glyf'])
     ymax = max(getattr(g, 'yMax', 0) for g in merged['glyf'].glyphs.values())
     ymin = min(getattr(g, 'yMin', 0) for g in merged['glyf'].glyphs.values())
-    # Keep Libron's line spacing independent of accent and descender extremes.
-    for attr in ('ascent', 'descent', 'lineGap'):
-        setattr(merged['hhea'], attr, getattr(latin['hhea'], attr))
     merged['OS/2'].usWinAscent = max(latin['OS/2'].usWinAscent, ymax)
     merged['OS/2'].usWinDescent = max(latin['OS/2'].usWinDescent, -ymin)
     if metrics_from:
@@ -168,6 +168,15 @@ def build_face(ridi_path, latin_path, out, style, latin_shift_em=-0.07,
                                      'usWinAscent', 'usWinDescent'))]:
             for attr in attrs:
                 setattr(merged[tag], attr, getattr(reference[tag], attr))
+    else:
+        # Keep the 1.3 em line height and center it on Regular's Hangul ink.
+        # Engines using either hhea or USE_TYPO_METRICS should agree.
+        height = round(1.3 * merged['head'].unitsPerEm)
+        ascent = round(hangul_ink_center(merged) + height / 2)
+        hhea, os2 = merged['hhea'], merged['OS/2']
+        hhea.ascent = os2.sTypoAscender = ascent
+        hhea.descent = os2.sTypoDescender = ascent - height
+        hhea.lineGap = os2.sTypoLineGap = 0
     target = out / (ps_name + '.ttf')
     merged.save(target)
     check = TTFont(target, checkChecksums=2)
@@ -219,7 +228,6 @@ def main():
     shutil.copy2(root / 'sources.json', args.output / 'sources.json')
     shutil.copy2(root / 'specimen.html', args.output / 'specimen.html')
     (args.output / 'build-report.json').write_text(json.dumps(reports, indent=2) + '\n')
-    from verify import verify_pair
     validation = verify_pair(args.output, args.libron_dir)
     (args.output / 'validation.json').write_text(json.dumps(validation, indent=2) + '\n')
     print(f'Built and verified: {args.output}')
